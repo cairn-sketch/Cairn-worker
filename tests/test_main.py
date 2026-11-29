@@ -54,8 +54,8 @@ def test_archive(monkeypatch):
     import io, zipfile
     m = charger(monkeypatch)
     u = "https://exemple.supabase.co/storage/v1/object/"
-    z = {"id": "j1", "dossier": "TST001", "upload_url": u + "upload/sign/archives/TST001.zip?token=x",
-         "fichiers": [{"nom": "TST001-001_2026-11-01.jpg", "url": u + "public/media/a.jpg"}, {"nom": "TST001-002_2026-11-02.jpg", "url": u + "public/media/b.jpg"}],
+    z = {"id": "j1", "dossier": "4311", "upload_url": u + "upload/sign/archives/4311.zip?token=x",
+         "fichiers": [{"nom": "4311-001_2026-11-01.jpg", "url": u + "public/media/a.jpg"}, {"nom": "4311-002_2026-11-02.jpg", "url": u + "public/media/b.jpg"}],
          "textes": {"manifest.csv": "cairn,pierre\n", "LISEZMOI.txt": "é"}}
     assert m.zip_valide(z)
     # noms piégés (sortie du dossier), adresses hors de l'hôte, dépôt ailleurs : refusés
@@ -67,8 +67,8 @@ def test_archive(monkeypatch):
     assert not m.zip_valide({**z, "fichiers": []})
     monkeypatch.setattr(m, "telecharger", lambda url: b"image-" + url[-5:].encode())
     a = zipfile.ZipFile(io.BytesIO(m.assembler_zip(z)))
-    assert sorted(a.namelist()) == ["TST001/LISEZMOI.txt", "TST001/TST001-001_2026-11-01.jpg", "TST001/TST001-002_2026-11-02.jpg", "TST001/manifest.csv"]
-    assert a.read("TST001/TST001-001_2026-11-01.jpg") == b"image-a.jpg" and a.read("TST001/LISEZMOI.txt").decode() == "é"
+    assert sorted(a.namelist()) == ["4311/4311-001_2026-11-01.jpg", "4311/4311-002_2026-11-02.jpg", "4311/LISEZMOI.txt", "4311/manifest.csv"]
+    assert a.read("4311/4311-001_2026-11-01.jpg") == b"image-a.jpg" and a.read("4311/LISEZMOI.txt").decode() == "é"
     # archive trop grosse : abandon, et le compte rendu dit « échec »
     monkeypatch.setattr(m, "ZIP_MAX", 5)
     envois = []
@@ -111,3 +111,18 @@ def test_image_d_actualite_illisible_signalee_en_erreur(monkeypatch):
     u = "https://exemple.supabase.co/s/"
     m.reencoder_media({"id": "m2", "original_url": u + "o", "upload_url": u + "u"})
     assert len(envois) == 1 and json.loads(envois[0][1]) == {"media_fini": "m2", "ok": False}   # rien n'est déposé
+
+
+def test_logo_iframe_forme_et_traitement_isole(monkeypatch):
+    import io
+    from PIL import Image
+    m = charger(monkeypatch)
+    u = "https://exemple.supabase.co/storage/v1/object/"
+    ok = {"id": "o", "kind": "png", "chemin": "o/a.png", "url": u + "sign/org-logos/a.png?token=x", "upload_url": u + "upload/sign/logos-iframe/o/a.png?token=x"}
+    assert m.logo_valide(ok)
+    assert not m.logo_valide({**ok, "kind": "svg"}) and not m.logo_valide({**ok, "chemin": None}) and not m.logo_valide({**ok, "upload_url": "https://evil.example/u"}) and not m.logo_valide(None)
+    im = Image.new("RGB", (300, 100), "white")
+    im.paste((200, 30, 30), (40, 20, 260, 80))
+    b = io.BytesIO(); im.save(b, "PNG")
+    res = m.produire_panneau_isole({"octets": b.getvalue(), "kind": "png"})
+    assert Image.open(io.BytesIO(res["png"])).height <= 112
