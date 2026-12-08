@@ -582,3 +582,15 @@ def test_bande_de_logos_d_environ_30_mm_et_logos_de_22_a_24_mm():
     assert hmm <= 24.3
     p2 = panneau.preparer_logo(logo_carre(), "png", LW - 2 * LM, HZ - 2 * LMY)
     assert 22 <= HZ - 2 * LMY <= 24.3 and p2["h"] > 0
+
+
+def test_lot_apercus_png_deposes_si_url_permise(monkeypatch):
+    m = charger(monkeypatch)
+    envoyes = []
+    monkeypatch.setattr(m, "requete", lambda u, methode, corps, type_, jeton=None, delai=30: envoyes.append((u, type_, corps)))
+    m.fabriquer_lot({"id": "lot1", "upload_url": U + "lot.zip", "mail": MAIL, "panneaux": [
+        {"numero": "4219", "url": "hote.exemple/c/4219", "qr": FIXTURES["4219"]["qr"], "apercu_url": U + "apercus/4219.png"},
+        {"numero": "4365", "url": "hote.exemple/c/4365", "qr": FIXTURES["4365"]["qr"], "apercu_url": "https://ailleurs.exemple/x.png"}]})
+    pngs = [(u, c) for u, t, c in envoyes if t == "image/png"]
+    assert [u for u, _ in pngs] == [U + "apercus/4219.png"] and pngs[0][1][:8] == b"\x89PNG\r\n\x1a\n"  # hôte étranger refusé
+    assert json.loads(envoyes[-1][2])["ok"] is True
