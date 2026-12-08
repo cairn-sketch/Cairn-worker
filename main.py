@@ -201,7 +201,7 @@ def _enfant_panneau(conn, entree):
     try:
         import panneau
         try:
-            conn.send(panneau.logo_iframe(entree["octets"], entree["kind"]) if "octets" in entree else panneau.produire(entree))
+            conn.send(panneau.logo_iframe(entree["octets"], entree["kind"]) if "octets" in entree else {"pdf": panneau.finition()} if "finition" in entree else panneau.produire(entree))
         except panneau.CanevasInvalide as e:
             conn.send({"erreur": "canevas_invalide", "detail": str(e)[:200]})
     except Exception:
@@ -286,8 +286,14 @@ def fabriquer_lot(p: dict):
                     if "pdf" not in res:
                         raise RuntimeError(res.get("erreur", "panneau"))
                     z.writestr("%s.pdf" % x["numero"], res["pdf"])
+                    if url_permise(x.get("apercu_url")):  # aperçu de la console ; un échec n'empêche pas le zip
+                        try:
+                            requete(x["apercu_url"], "PUT", res["png"], "image/png")
+                        except Exception:
+                            print(json.dumps({"erreur": "apercu_lot"}), flush=True)
                     w.writerow([x["numero"], x.get("url"), p.get("mail")])
                 z.writestr("lot.csv", "\ufeff" + lignes.getvalue())
+                z.writestr("finition.pdf", produire_panneau_isole({"finition": True})["pdf"])  # contour de découpe et perçages (DAP), commun au lot
             requete(p["upload_url"], "PUT", tampon.getvalue(), "application/zip", None, 180)
             ok = True
         except Exception:
