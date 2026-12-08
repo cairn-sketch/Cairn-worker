@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="210mm" height="350mm" viewBox="-5 -5 210 350">
+<title>Cairn — fichier de finition (contour de découpe et perçages)</title>
+<rect x="-5" y="-5" width="210" height="350" fill="#FFFFFF"/>
+<g id="traits-coupe" fill="none" stroke-linecap="butt"><path d="M0 -5 V-1 M0 341 V345 M-5 0 H-1 M201 0 H205 M200 -5 V-1 M200 341 V345 M-5 340 H-1 M201 340 H205 " stroke="#FFFFFF" stroke-width=".6"/><path d="M0 -5 V-1 M0 341 V345 M-5 0 H-1 M201 0 H205 M200 -5 V-1 M200 341 V345 M-5 340 H-1 M201 340 H205 " stroke="#000000" stroke-width=".25"/></g>
+<g id="finition" fill="none" stroke="#000000" stroke-width=".25"><rect x="0" y="0" width="200" height="340" rx="10"/><circle cx="100.0" cy="15" r="4"/><circle cx="100.0" cy="325" r="4"/></g>
+</svg>

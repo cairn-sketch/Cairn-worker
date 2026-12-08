@@ -1,5 +1,5 @@
 """Ébauche du panneau (V1.2 S4c) : le canevas (worker/panneau/canevas.svg, modèle à marqueurs) reçoit le code, l'adresse de réception, l'adresse web,
-le QR (matrice envoyée par la fonction Edge) et les logos du client, puis sort en PDF vectoriel (polices incorporées) et en aperçu PNG.
+le QR (matrice envoyée par la fonction Edge) et les logos du client, puis sort en PDF vectoriel (tous les textes vectorisés : règle du fabricant DAP) et en aperçu PNG.
 Changer de canevas = déposer un autre fichier modèle ; aucun changement de code. Marqueurs : {{CODE}} {{MAIL}} {{URL}} {{QR}} {{LOGOS}} (+ {{HOTE}} facultatif : hôte du site, pied du panneau).
 Sécurité : jamais de SVG venant du client ; un logo est un PNG, un JPEG ou un PDF reconnu par ses octets, décodé puis ré-encodé en PNG propre
 (Pillow ; pypdfium2 pour la page 1 d'un PDF) ; seul le SVG du dépôt est donné à rsvg-convert, qui ne lit aucune adresse. Appelé dans un processus isolé (main.py)."""
@@ -12,16 +12,22 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 import cv2
 import numpy as np
+from fontTools.pens.svgPathPen import SVGPathPen
+from fontTools.pens.transformPen import TransformPen
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageOps
 
 DOSSIER = Path(__file__).resolve().parent / "panneau"
 CANEVAS = DOSSIER / "canevas.svg"  # panneau générique 200 x 340, sans logo partenaire
 CANEVAS_LOGOS = DOSSIER / "canevas-logos.svg"  # option « à vos couleurs » : même canevas + bande de 1 à 3 logos
+FINITION = DOSSIER / "finition.svg"  # fichier de finition séparé (DAP) : contour de découpe et perçages
 POLICES = DOSSIER / "polices"
+FICHIERS_POLICES = {("Figtree", "500"): "figtree-latin-500-normal.ttf", ("Figtree", "600"): "figtree-latin-600-normal.ttf", ("Figtree", "800"): "figtree-latin-800-normal.ttf",
+                    ("DM Mono", "400"): "dm-mono-latin-400-normal.ttf", ("DM Mono", "500"): "dm-mono-latin-500-normal.ttf"}
 MARQUEURS = ("CODE", "MAIL", "URL", "QR")  # {{LOGOS}} : seulement dans le canevas à logos
 A_COMPLETER = "[À COMPLÉTER]"
 RE_CODE = re.compile(r"^[0-9]{4,5}$")  # numéro de cairn : 4 chiffres (5 plus tard), dernier chiffre = clé
@@ -30,7 +36,7 @@ RE_URL = re.compile(r"^[A-Za-z0-9._~:/-]{3,100}$")  # adresse imprimée, sans sc
 LOGO_OCTETS_MAX = 5 * 1024 * 1024
 PIXELS_MAX = 40_000_000
 PAGE_PDF_MAX = 5000  # points (1,76 m) : au-delà, ce n'est pas un logo
-DPI_MIN = 200  # sous ce seuil, avertissement « résolution faible » (impression à l'échelle du panneau)
+DPI_MIN = 300  # (règle DAP : images à 300 ppp) sous ce seuil, avertissement « résolution faible » (impression à l'échelle du panneau)
 DPI_RENDU = 600  # rastérisation d'un PDF et plafond de ré-échantillonnage
 PX_MAX = 3600
 TOL_BLANC = 24  # écart au blanc toléré par canal (JPEG, anti-crénelage) pour détourer le fond
@@ -312,10 +318,44 @@ def logo_iframe(o: bytes, kind: str) -> dict:
     return {"png": tampon.getvalue()}
 
 
+_FONTES = {}
+
+
+def vectoriser(svg: str) -> str:
+    """Remplace chaque <text> par ses tracés (règle DAP : polices vectorisées). Avances de la police, espacement letter-spacing, ancrage ; sans crénage
+    (les textes variables sont en DM Mono, à chasse fixe ; les textes fixes sont déjà vectorisés, crénage compris, par panneau_v2.py). Police inconnue : CanevasInvalide."""
+    def tracer(m):
+        a = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(1)))
+        cle = (a.get("font-family", "").split(",")[0].strip(), a.get("font-weight", "400"))
+        if cle not in FICHIERS_POLICES:
+            raise CanevasInvalide("police non permise dans le canevas : %s %s" % cle)
+        if cle not in _FONTES:
+            _FONTES[cle] = TTFont(POLICES / FICHIERS_POLICES[cle])
+        f = _FONTES[cle]
+        cmap, hmtx, gs = f.getBestCmap(), f["hmtx"], f.getGlyphSet()
+        taille, track = float(a.get("font-size", "16")), float(a.get("letter-spacing", "0"))
+        k = taille / f["head"].unitsPerEm
+        noms = [cmap.get(ord(c), ".notdef") for c in unescape(m.group(2))]
+        larg = sum(hmtx[n][0] for n in noms) * k + track * max(len(noms) - 1, 0)
+        x = float(a.get("x", "0")) - {"middle": larg / 2, "end": larg}.get(a.get("text-anchor"), 0)
+        y, pen = float(a.get("y", "0")), SVGPathPen(gs)
+        for n in noms:
+            gs[n].draw(TransformPen(pen, (k, 0, 0, -k, x, y)))
+            x += hmtx[n][0] * k + track
+        return '<path d="%s"%s/>' % (pen.getCommands(), ' fill="%s"' % a["fill"] if "fill" in a else "")
+    return re.sub(r"<text\b([^>]*)>([^<]*)</text>", tracer, svg)
+
+
 def produire(tache: dict, canevas=None) -> dict:
     """{'pdf': octets, 'png': octets, 'avertissements': [...]}. Erreur de canevas : exception CanevasInvalide (message en français)."""
     svg, avert = composer(tache, canevas)
+    svg = vectoriser(svg)
     return {"pdf": _rsvg(svg, "pdf"), "png": _rsvg(svg, "png", "-w", "1000"), "avertissements": avert}
+
+
+def finition() -> bytes:
+    """PDF du fichier de finition séparé (contour de découpe à angles arrondis, perçages), identique pour tous les panneaux."""
+    return _rsvg(FINITION.read_text(encoding="utf-8"), "pdf")
 
 
 if __name__ == "__main__":
@@ -328,4 +368,5 @@ if __name__ == "__main__":
         sys.exit("Canevas refusé : %s" % e)
     (sortie / "essai-panneau.pdf").write_bytes(r["pdf"])
     (sortie / "essai-panneau.png").write_bytes(r["png"])
+    (sortie / "essai-finition.pdf").write_bytes(finition())
     print("écrit : essai-panneau.pdf et essai-panneau.png ; avertissements :", [a["code"] for a in r["avertissements"]] or "aucun")
