@@ -20,7 +20,7 @@ from exemples_epreuves import logo_carre, logo_etroit, logo_large  # noqa: E402
 HZ = float(re.search(r'data-hauteur="([\d.]+)"', panneau.CANEVAS_LOGOS.read_text(encoding="utf-8")).group(1))  # hauteur de la bande de logos
 _G = re.search(r'<g id="logos" transform="translate\(([\d.]+) ([\d.]+)\)" data-largeur="([\d.]+)" data-hauteur="[\d.]+" data-marge="([\d.]+)" data-marge-y="([\d.]+)"', panneau.CANEVAS_LOGOS.read_text(encoding="utf-8"))
 X0, SZ, LW, LM, LMY = (float(v) for v in _G.groups())  # bande de logos du panneau « à vos couleurs » : origine, largeur, marges
-BLEED = 2.0  # fond perdu du panneau 200 x 340 (fichier 204 x 344)
+BLEED = 5.0  # fond perdu du panneau 200 x 340 (fichier 210 x 350, règle DAP)
 QX, QY = (float(v) for v in re.search(r'id="qr" transform="translate\(([\d.]+) ([\d.]+)\)"', panneau.CANEVAS.read_text(encoding="utf-8")).groups())  # QR 38 mm du panneau générique
 FIXTURES = json.loads((Path(__file__).parent / "qr_fixtures.json").read_text())
 MAIL = FIXTURES["4219"]["lien"][7:].split("?")[0]
@@ -65,21 +65,21 @@ def codes(r):
 
 
 # ------------------------------------------------------------------ rendu : PDF vectoriel à l'échelle, polices incorporées, textes
-def test_pdf_a_l_echelle_polices_incorporees_et_textes():
+def test_pdf_a_l_echelle_textes_vectorises_traits_de_coupe():
+    """Règles graphiques DAP 2025 : fichier à l'échelle 1, fond perdu 5 mm, traits de coupe dans le fond perdu, polices vectorisées (aucune police dans le PDF)."""
     r = panneau.produire(tache())
     d = pdfium.PdfDocument(r["pdf"])
     assert len(d) == 1
     w, h = d[0].get_size()
-    assert (round(w * 25.4 / 72, 1), round(h * 25.4 / 72, 1)) == (204.0, 344.0)  # 200 x 340 mm + fond perdu de 2 mm de chaque côté
-    texte = d[0].get_textpage().get_text_range()  # texte réel (vectoriel), pas une image
-    assert "4219" in texte and MAIL in texte and "Objet" in texte and "hote.exemple/c/4219" in texte and "Retrouve le timelapse" in texte
-    assert texte.count("hote.exemple") == 1  # adresse web (le pied « cairn-photo.fr » du panneau V2 est vectorisé)
-    assert "{{" not in texte and "chronolog" not in texte.lower()
-    polices = set(re.findall(rb"/BaseFont /[A-Z]{6}\+([A-Za-z-]+)", r["pdf"]))
-    for attendu in (b"DMMono-Medium", b"Figtree-ExtraBold", b"Figtree-SemiBold", b"Figtree-Medium"):
-        assert attendu in polices, polices  # sous-ensembles incorporés (préfixe XXXXXX+)
-    assert polices <= {b"DMMono-Medium", b"DMMono-Regular", b"Figtree-ExtraBold", b"Figtree-SemiBold", b"Figtree-Medium"}, polices  # aucune police de repli
-    assert b"/FontFile2" in r["pdf"]
+    assert (round(w * 25.4 / 72, 1), round(h * 25.4 / 72, 1)) == (210.0, 350.0)  # 200 x 340 mm + fond perdu de 5 mm de chaque côté
+    assert d[0].get_textpage().get_text_range().strip() == ""  # aucun texte : tout est en tracés
+    assert b"/Font" not in r["pdf"]
+    svg, _ = panneau.composer(tache())
+    assert "4219" in svg and MAIL in svg and "hote.exemple/c/4219" in svg and "{{" not in svg  # valeurs bien insérées avant vectorisation
+    assert "<text" not in panneau.vectoriser(svg) and 'id="traits-coupe"' in svg
+    im = np.asarray(raster(r["pdf"], 150).convert("L"))
+    k = 150 / 25.4
+    assert im[int(2 * k), int((BLEED + 0) * k)] < 60  # trait de coupe vertical (bord gauche) dans le fond perdu du haut
     assert len(r["pdf"]) < 2_000_000
     assert r["png"][:8] == b"\x89PNG\r\n\x1a\n" and Image.open(io.BytesIO(r["png"])).size[0] == 1000
 
@@ -119,16 +119,15 @@ def test_qr_35_mm_marge_claire_et_contraste():
 
 def test_sans_adresse_pas_de_qr_et_a_completer_visible():
     r = panneau.produire(tache(mail=None, url=None, qr=None))
-    t = pdfium.PdfDocument(r["pdf"])[0].get_textpage().get_text_range()
-    assert t.count("[À COMPLÉTER]") == 3  # adresse de réception, adresse web, emplacement du QR
+    assert panneau.composer(tache(mail=None, url=None, qr=None))[0].count("[À COMPLÉTER]") == 3  # adresse de réception, adresse web, emplacement du QR
     assert {"adresse_mail_absente", "adresse_web_absente"} <= set(codes(r))
     assert decoder_tuile(r["pdf"], 300) == ""
 
 
 def test_matrice_de_qr_malformee_refusee_sans_planter():
     for mauvaise in (["1" * 21] * 20, ["2" * 21] * 21, "texte", [["1"] * 21] * 21, ["1" * 300] * 300):
-        r = panneau.produire(tache(qr=mauvaise))
-        assert "[À COMPLÉTER]" in pdfium.PdfDocument(r["pdf"])[0].get_textpage().get_text_range()
+        panneau.produire(tache(qr=mauvaise))
+        assert "[À COMPLÉTER]" in panneau.composer(tache(qr=mauvaise))[0]
 
 
 def test_texte_injecte_ne_passe_pas():
@@ -167,13 +166,16 @@ def test_autre_canevas_meme_code(tmp_path):
     """Un nouveau canevas (autre taille, autres positions, marqueurs déplacés) se dépose sans toucher au code."""
     f = tmp_path / "autre.svg"
     f.write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" width="100mm" height="100mm">'
-                 '<rect width="100" height="100" fill="#FFFCF4"/><text x="5" y="10" font-family="Figtree" font-size="5">{{CODE}} {{MAIL}} {{URL}} {{CODE}}</text>'
+                 '<rect width="100" height="100" fill="#FFFCF4"/><text x="5" y="10" font-family="Figtree" font-weight="600" font-size="5">{{CODE}} {{MAIL}} {{URL}} {{CODE}}</text>'
                  '<g transform="translate(5 20)" fill="#000" data-cote="30">{{QR}}</g>'
                  '<g transform="translate(40 20)" stroke="#000" data-largeur="50" data-hauteur="20" data-marge="2">{{LOGOS}}</g></svg>', encoding="utf-8")
     r = panneau.produire(tache(logos=[(logo_carre(), "png")]), f)
     d = pdfium.PdfDocument(r["pdf"])
     assert round(d[0].get_size()[0] * 25.4 / 72) == 100
-    assert d[0].get_textpage().get_text_range().count("4219") == 3  # deux {{CODE}} + le code dans l'adresse web (tout tient dans la ligne avec l'adresse courte)
+    assert panneau.composer(tache(logos=[(logo_carre(), "png")]), f)[0].count("4219") == 3  # deux {{CODE}} + le code dans l'adresse web
+    f.write_text(f.read_text(encoding="utf-8").replace('font-family="Figtree"', 'font-family="Arial"'), encoding="utf-8")
+    with pytest.raises(panneau.CanevasInvalide, match="police"):
+        panneau.produire(tache(), f)  # police hors du dépôt : jamais de repli silencieux
     assert r["avertissements"] == []
 
 
@@ -256,10 +258,10 @@ def test_sans_logo_panneau_generique_sans_bande_ni_avertissement():
     r = panneau.produire(tache())
     assert codes(r) == []  # panneau standard : pas de logo partenaire, rien à signaler
     svg, _ = panneau.composer(tache())
-    assert "{{LOGOS}}" not in svg and 'id="logos"' not in svg and "INSTALLÉ AVEC" not in svg
-    assert 'width="204mm" height="344mm"' in svg and 'rx="10"' not in svg
+    assert "{{LOGOS}}" not in svg and 'id="logos"' not in svg
+    assert 'width="210mm" height="350mm"' in svg and 'rx="10"' not in svg
     avec, _ = panneau.composer(tache(logos=[(logo_carre(), "png")]))
-    assert "INSTALLÉ AVEC" in avec and avec.count("<image") == 1  # option « à vos couleurs » : bande de logos
+    assert 'id="logos"' in avec and avec.count("<image") == 1  # option « à vos couleurs » : bande de logos
     r = panneau.produire(tache(), panneau.CANEVAS_LOGOS)
     assert codes(r) == ["aucun_logo"]  # canevas à logos sans logo : avertissement
 
@@ -430,6 +432,18 @@ def test_fabriquer_panneau_telecharge_depose_et_rend_compte(monkeypatch, capsys)
     assert capsys.readouterr().out == ""  # rien dans les journaux
 
 
+def test_lot_zip_un_pdf_par_numero_csv_et_fichier_de_finition(monkeypatch):
+    import zipfile
+    m = charger(monkeypatch)
+    envoyes = []
+    monkeypatch.setattr(m, "requete", lambda u, methode, corps, type_, jeton=None, delai=30: envoyes.append((u, corps)))
+    m.fabriquer_lot({"id": "lot1", "upload_url": U + "lot.zip", "mail": MAIL, "panneaux": [{"numero": c, "url": "hote.exemple/c/" + c, "qr": FIXTURES[c]["qr"]} for c in ("4219", "4365", "4379")]})
+    (u, corps), (_, rappel) = envoyes
+    assert u == U + "lot.zip" and json.loads(rappel)["ok"] is True
+    noms = zipfile.ZipFile(io.BytesIO(corps)).namelist()
+    assert sorted(noms) == ["4219.pdf", "4365.pdf", "4379.pdf", "finition.pdf", "lot.csv"]
+
+
 def test_fabriquer_panneau_echec_aucune_donnee_dans_les_journaux(monkeypatch, capsys):
     m = charger(monkeypatch)
     envoyes = []
@@ -479,7 +493,18 @@ def test_hote_du_pied_pris_dans_l_adresse_web(tmp_path):
 
 def test_gabarit_et_calque_de_decoupe_non_imprimes():
     svg = panneau.composer(tache())[0]
-    assert "CutContour" not in svg and "LOGOS DU PARTENAIRE" not in svg and "EC008C" not in svg
+    assert "CutContour" not in svg and "LOGOS DU PARTENAIRE" not in svg and "EC008C" not in svg and 'id="finition"' not in svg
+
+
+def test_fichier_de_finition_separe():
+    """DAP : contour de découpe (angles arrondis) et perçages Ø 8 mm dans un fichier de finition séparé, même page et mêmes traits de coupe que le panneau."""
+    pdf = panneau.finition()
+    d = pdfium.PdfDocument(pdf)
+    w, h = d[0].get_size()
+    assert (round(w * 25.4 / 72, 1), round(h * 25.4 / 72, 1)) == (210.0, 350.0)
+    svg = panneau.FINITION.read_text(encoding="utf-8")
+    assert 'id="traits-coupe"' in svg and re.search(r'<rect x="0" y="0" width="200" height="340" rx="[\d.]+"/>', svg)
+    assert svg.count('r="4"/>') == 2 and 'cx="100.0" cy="15"' in svg and 'cx="100.0" cy="325"' in svg
 
 
 # ------------------------------------------------------------------ prétraitement : fond blanc détouré, marges rognées, logo qui remplit la zone
